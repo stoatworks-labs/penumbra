@@ -20,7 +20,7 @@ Resolume: the harness's stick figure as the person, a plain white screen. The bl
 shadow is yellow, the red lamp's cyan, the green lamp's magenta, and where two shadows
 cross only the third lamp's light is left.*
 
-> **Before you rely on this:** this is **v0.1.0**, the first release, and early days. The
+> **Before you rely on this:** this is **v0.1.1**, and early days. The
 > shadows are measured, not just asserted. An offline harness drives the plugin's own code
 > with two real inputs, at two sizes, on an Apple Silicon Mac's GPU and again on Apple's
 > software renderer. With red, green and blue lamps every shadow region comes out
@@ -28,10 +28,11 @@ cross only the third lamp's light is left.*
 > in 223,096 pixels. Each soft edge is as wide as the similar-triangles formula says, to
 > four decimal places of a pixel. Every pixel agrees with an independent 3D ray cast through
 > the person's plane to **2 parts in a million**. With nothing in the way the clip comes
-> back **bit for bit**. Thirty-seven deliberately wrong versions of the plugin and
+> back **bit for bit**. Forty-one deliberately wrong versions of the plugin and
 > twenty-nine one-character sabotages of its code are all caught, and all 25 controls change
-> the picture. In Resolume Arena it has loaded on Windows (7.27.1, software rendering) and
-> on a Mac (7.29.0): it hides only the parameter Arena always hides on a mixer, takes its
+> the picture. In Resolume Arena v0.1.0 loaded on Windows (7.27.1, software rendering) and
+> on a Mac (7.29.0), and v0.1.1 has loaded on the Mac (7.29.0); v0.1.1 on Windows:
+> WINDOWS_PENDING. It hides only the parameter Arena always hides on a mixer, takes its
 > Opacity from the layer's fader, and draws its shadows. But that was over a white still
 > with a stick figure in front: it hasn't met a real performer or a show yet. **Try it on a
 > spare layer first**, and shout if anything misbehaves.
@@ -132,7 +133,9 @@ Sillion, SIGGRAPH 98). Each lamp's shadow is the silhouette **moved** away from 
 **blurred** by a square the size of the lamp as seen through the person. A square lamp makes
 the blur a box, and a box over the silhouette is a handful of lookups in a summed-area table
 held as whole numbers, so every sum is exact. That's why the shadows cost the same at any
-Distance and lamp size, and why there's no quality control.
+Distance and lamp size, and why there's no quality control. The one exception looks after
+itself and only wakes on a machine without a usable graphics card (see
+[Performance](#performance)).
 
 ---
 
@@ -247,6 +250,19 @@ frames after a warm-up, with the GPU finished both sides: about **0.2 ms** a fra
 lamps and the furthest Distance the controls allow. Another GPU will differ, and nothing has
 been timed inside Resolume.
 
+**Without a usable graphics card** (a software renderer, as in a virtual machine), from
+v0.1.1 SW Penumbra keeps Resolume responsive instead of holding it for seconds a frame. It
+times its own frames, and when two in a row take over 40 ms it works the shadows out on a
+coarser grid, up to 8 × 8 pixels a step, and stretches them over your full-size clip; once
+frames are comfortably fast again it steps back. On a software renderer it starts at its
+coarsest. The coarse picture keeps your clip's transparency everywhere and the clip itself,
+untouched, wherever nobody stands; only the shadows' edges are blurrier. On a graphics card
+it never engages and the picture is exactly the one described in this guide. v0.1.1 also
+reads fewer lookups where a lamp's view is wholly clear or wholly blocked: the same picture,
+faster on a software renderer. And it puts back all of Resolume's graphics state, when it
+starts and stops as well as each frame: in v0.1.0 a pixel buffer Resolume had left bound
+could make the first frame fail.
+
 ---
 
 ## If it looks wrong
@@ -298,6 +314,8 @@ been timed inside Resolume.
 - **Whether a camera rig's person mask arrives with alpha or as white on black** is up to
   that rig. The default reads alpha; set Occluder to Luma for a mask without it.
 - **Other GPUs.** It has run on one Apple GPU and Apple's software renderer only.
+- **No presets.** SW Penumbra is a mixer, and Stoatworks' presets for Resolume's own preset
+  menu cover effects and sources only.
 
 ---
 
@@ -319,7 +337,8 @@ Something wrong, odd or missing? Open an issue at
 [github.com/stoatworks-labs/penumbra/issues](https://github.com/stoatworks-labs/penumbra/issues).
 The plugin keeps a short log of what the host did (the first frame's input sizes, the table's
 size, any guard that refused a frame, and the first few hundred changes of Opacity), which
-helps a lot:
+helps a lot. From v0.1.1 the folder appears the first time the plugin draws, not when
+Resolume merely creates it:
 
 ```
 macOS    ~/Library/Logs/penumbra/

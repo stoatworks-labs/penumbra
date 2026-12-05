@@ -13,7 +13,7 @@
 > **4.2e-8**. Each shadow's soft edge is **18.0000**, **48.0000**, **54.0000** and
 > **36.0000 px** wide where the similar-triangles closed form says 18, 48, 54 and 36. Every
 > pixel agrees with the harness's own 3D ray cast through the occluder's plane to **2.1e-6**.
-> With nothing in the way the screen comes back with **0** floats different. **37**
+> With nothing in the way the screen comes back with **0** floats different. **41**
 > deliberately wrong versions of the plugin and **29** one-character mutants of its GLSL and
 > C++ are all caught. That each lamp lights the screen evenly, that lamps are square, and that
 > the person is a flat cut-out at one distance are **assumptions**: see [Status](#status).
@@ -96,7 +96,8 @@ A square lamp makes that blur a box, and a box over the silhouette is a handful 
 in a summed-area table: four for whole texels, sixteen when its edges fall between them. The silhouette arrives as 8-bit alpha, so the table holds it as
 integers and sums them in 32-bit unsigned arithmetic, whose wrap-around GLSL defines: every
 box sum is exact. The shadows cost the same at every Distance and lamp size, so there's no
-quality control.
+quality control. The one exception is automatic and only wakes without a usable GPU: see
+[v0.1.1](#v011).
 
 The screen is lit in linear light, white-balanced to itself: wherever no lamp is blocked the
 light is exactly 1 and the clip comes back unchanged; under a shadow each channel keeps the
@@ -159,15 +160,39 @@ drawn: in a room the audience sees the person, not their shadow's mask.
 
 ## Status
 
-**v0.1.0, 18 November 2026, and early days.** It has been loaded into Resolume Arena on
-Windows and on macOS, and drew its shadows in both (below), but only over a white clip with
-a stick figure in front: never with a keyed performer or a camera mask, never through a
-show. The macOS build is Developer ID-signed and notarised. `oxbow probe` reads the bundle
+**v0.1.1, 5 December 2026, and early days.** v0.1.0 (18 November 2026) was loaded into
+Resolume Arena on Windows and on macOS, and drew its shadows in both, and v0.1.1 has loaded
+in Arena on macOS (below), but only over a white clip with a stick figure in front: never
+with a keyed performer or a camera mask, never through a show. The macOS build is Developer ID-signed and notarised. `oxbow probe` reads the bundle
 as a host does (`SW Penumbra` / `PU01` / **mixer**, two inputs, parameter 0 Linear Light, a
 standard parameter named Opacity), and `oxbow selftest`, an effect host that hands the
 plugin one input, is refused on its first frame, as a mixer must refuse it. There's a
-[user guide](docs/USER-GUIDE.md) and a [browser demo](#browser-demo), but no OpenFX port and
-no presets.
+[user guide](docs/USER-GUIDE.md) and a [browser demo](#browser-demo), but no OpenFX port.
+No presets: SW Penumbra is a mixer, and the fleet's Arena preset kit writes presets for
+effects and sources only.
+
+### v0.1.1
+
+- **Without a usable GPU it stays responsive.** On a software renderer (a machine or virtual
+  machine with no graphics card) v0.1.0 could hold Resolume for seconds a frame. v0.1.1
+  times its own frames on the GPU and, when two in a row take over 40 ms, works the shadows
+  out on a coarser grid (up to 8 × 8 pixels a step) and stretches them over the full-size
+  clip; thirty frames well inside the budget and it steps back. On a software renderer it
+  starts at its coarsest. The coarse picture keeps the clip's alpha everywhere and the clip
+  itself, to the byte, wherever nothing is in the way; only the shadows' edges are blurrier.
+  On Apple's software renderer a 640×360 frame went from 573 ms to 53 ms. **On a GPU
+  nothing changes**: the governor never engages and the picture is the shipped one, byte for
+  byte.
+- **A faster lamp pass, identical output.** Each lamp reads four lookups where its box is
+  wholly clear or wholly blocked and sixteen only over an edge of the person: the same bytes,
+  1080p on the software renderer from about 3.5 s to about 2.0 s a frame.
+- **The log folder is no longer made when Resolume creates an instance**, only on the first
+  draw.
+- **All of Resolume's GL state is put back**, including at set-up and tear-down. A pixel
+  buffer Resolume had left bound used to make the first frame fail.
+
+The plugin's picture still has no memory from one frame to the next; the governor's level
+is the one thing it carries, and on a GPU that never moves.
 
 ### In Resolume
 
@@ -204,6 +229,11 @@ colour is never drawn.</sub>
   parameters shown with Linear Light the one hidden, the fader reaching Opacity at 0.2,
   0.85, 0.5 and 1.0, the REST write overridden, inputs padded 1920×1080 in 1920×1088, and
   the composition snapshot showing the shadows.
+- **v0.1.1, macOS: Arena 7.29.0**, on 5 December 2026, a local build: Arena loaded it,
+  registered `'SW Penumbra' uid: PU01 category: 2`, offered it as a Blend Mode, and showed
+  29 of its 30 parameters, Linear Light (index 0) the hidden one and Opacity listed as the
+  layer's fader; REST writes to Occluder and Screen were taken.
+- **v0.1.1 on Windows: WINDOWS_PENDING.**
 
 Not measured in Resolume: its cost (on llvmpipe Arena ran at about 5 fps, which says
 nothing about the plugin), a real performer, and any GPU but the M4 Max.
@@ -211,7 +241,8 @@ nothing about the plugin), a real performer, and any GPU but the M4 Max.
 ### Measured offline, on macOS
 
 `tools/verify.sh` passes on this machine (Apple Silicon, macOS 26) against a fresh universal
-Release build (16 November 2026). It runs every picture check at **two rasters**, 640×360
+Release build (16 November 2026 for v0.1.0; again on 5 December 2026 for v0.1.1, 56 checks).
+It runs every picture check at **two rasters**, 640×360
 and 320×180, on the GPU and all of them again on **Apple's software renderer**. Every
 tolerance is derived from something stated (float ULPs of a coordinate, a counted number of
 roundings, GLSL 4.10's `pow` budget), not fitted to the GPU; `AGENTS.md` lists them. What it
@@ -229,8 +260,11 @@ establishes:
 | `--mixer` | null, zero and one input, null or zero-sized inputs and a zero viewport each return FF_FAIL and leave the plugin working; Dest 200×120 of 256×256 and Src 96×70 of 128×128 into 320×180 and 640×360, both padded in opaque magenta: **0** padding pixels reach the picture or cast a shadow; at Distance 0 a block's hard shadow is black on exactly the 25,600 output pixels that map into it, every other pixel the screen to the byte; after a frame the host's textures, program, framebuffer, viewport, blend and clear colour are back |
 | `--resize` | Src and output sizes changed mid-run: the next frame is a fresh instance's, **0** bytes different, four sizes |
 | `--names` | 30 parameters, within FFGL's 16 bytes, unique, the About block last; index 0 is Linear Light, on; Opacity is a standard parameter |
+| `--construct` | the process's first constructor takes **0.010 ms** (limit 1 ms) and the next 20 at most 0.009 ms; neither it nor SetHostInfo makes the log folder; InitGL makes it (through a quote in the path) and the log holds the line SetHostInfo logged before it |
+| `--glstate` | with a host's own program, textures, framebuffers, renderbuffer, pixel pack/unpack state and blend set, InitGL, a frame, a coarse frame and DeInitGL each leave it as they found it; the first frame renders with a host pixel unpack buffer bound, and draws the clean context's picture, **0** bytes different |
+| `--governor` | frames over budget step it to Coarse 8 in 7 frames and no further; the coarse picture's alpha is Dest's on every pixel, nothing blocked is Dest to the byte, and over the shadowed pixels it is the shipped picture to a mean 4.5 codes at 640×360 (11.9 at 320×180, limit 20); well under budget it comes back to the shipped picture, **0** bytes different. With the shipped 40 ms budget a GPU starts at Coarse 1 and the software renderer at Coarse 8, where the coarse frame costs 9% of the full one. Every other check runs with the governor off |
 | `--pipe` | a clear Src gives Dest back byte for byte; 3 Dest frames over 2 Src frames give 2 out, 2.5 frames give 2; cues ramp Opacity and step View; a bad cue or `--set` exits 2; a closed stdout (`\| head -c 1`) exits 1, not 141 |
-| negative controls | **37** deliberately wrong versions built into the real plugin (the shadows multiplied instead of summed, thrown towards their lamps, blurred by the lamp scaled to the occluder's plane, read at the pixel's corner, the padding occluding, alpha from the occluder, and so on), **37** caught |
+| negative controls | **41** deliberately wrong versions built into the real plugin (the shadows multiplied instead of summed, thrown towards their lamps, blurred by the lamp scaled to the occluder's plane, read at the pixel's corner, the padding occluding, alpha from the occluder, a governor that never coarsens, and so on), **41** caught |
 | mutation | **29** one-character mutants of the shipped GLSL and C++, **29** caught |
 | `tools/sweep.py` | all **25** controls change the picture (Screen with a clip that has alpha) |
 | shaders | all 4 compile through `glslc`, not merely through Apple's driver |
@@ -241,7 +275,8 @@ warm-up, Dest and Src at the output's size, from verify.sh's run on 16 November 
 M4 Max shared with other builds: **0.204 ms** at 720p, **0.407 ms** at 1080p (2.4% of a
 60 fps frame) and **2.38 ms** at 4K, at the defaults; at the biggest boxes the controls allow
 (Distance 0.9, every lamp 0.5) 0.205, 0.412 and 2.39 ms. Lamp size and Distance cost nothing,
-because a box of any size is the same 16 lookups. Earlier runs the same day, with a 5-frame
+because a box of any size is the same 16 lookups at most (four where it is wholly clear
+or wholly blocked, from v0.1.1). Earlier runs the same day, with a 5-frame
 warm-up and the machine busier, read up to 0.61 ms at 1080p. 4K costs 5.8 times 1080p for 4
 times the pixels; why has not been looked into. macOS figures only, on one GPU.
 

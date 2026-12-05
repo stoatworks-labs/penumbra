@@ -52,7 +52,8 @@ departs from it.
   check below on the GPU and again on Apple's software renderer, the pipe, the bundle
   through lipo, nm, plist, version and an ad-hoc signature, `oxbow probe` and `selftest`,
   29 mutants, the sweep, the bench): a few minutes on this Mac. It ends with one line,
-  `verify: all N checks passed (M negative controls; logs in …)`, or the failures.
+  `verify: all N checks passed (M negative controls; logs in …)`, or the failures: at
+  v0.1.1, 56 checks and 41 negative controls.
 - **Set `TMPDIR`** to a writable scratch directory in a sandboxed Claude session, or the
   heredocs in verify.sh, glslc.sh and mutate.sh hang.
 - **Set `OXBOW`** to a built `oxbow` binary. The default,
@@ -62,7 +63,12 @@ departs from it.
   ~/Projects). oxbow is an effect host and hands a mixer one input, so its `selftest`
   must be refused on frame 0; verify requires that.
 - **The checks** (GL, each at 640×360 and 320×180, each with its negative controls):
-  `--mixer` (the guards; two inputs of two sizes with padding; the padding never casts a
+  `--construct` (the process's first constructor under 1 ms, no log folder from it or
+  SetHostInfo, InitGL makes it), `--glstate` (a host's own GL state, an unpack buffer
+  included, survives InitGL, a frame, a coarse frame and DeInitGL), `--governor` (frames over
+  budget step it to Coarse 8 and back to the shipped picture byte for byte; a software
+  renderer starts coarse; negatives `kFaultNoGovernor` (bit 16) and `kFaultCoarseScale`
+  (bit 17)), `--mixer` (the guards; two inputs of two sizes with padding; the padding never casts a
   shadow; the host's GL state comes back), `--unchanged` (nothing blocked gives Dest to the
   bit), `--colour` (each shadow is exactly the sum of the lamps it can see), `--penumbra`
   (the ramp is s·d/(D − d) wide; umbra; corners; the 3D ray cast pixel by pixel),
@@ -71,6 +77,13 @@ departs from it.
   `--names` needs no GL.
 - `PUTEST_RENDERER=software` runs any of it on Apple's software renderer; verify runs all
   of them there.
+- **`MixRig` turns the governor off** (`SetGovernorBudgetForTest( 0 )` before InitGL), so
+  every check measures the shipped arithmetic, on the software renderer too. `--governor`
+  turns it on *after* InitGL, so it measures the steps rather than the software renderer's
+  head start (which it checks separately with the shipped 40 ms budget).
+- **One full verify once stopped silently** inside mutate.sh's "On White subtracting the
+  white" mutant and passed on a rerun. Unexplained; if verify ends with no summary line,
+  rerun it before debugging.
 - The checks can fail: `tools/mutate.sh` (29 one-character mutants of the GLSL and the C++,
   each built arm64-only in a temporary tree and run under a 300 s perl alarm; about 40 s).
 - No dead controls: `python3 tools/sweep.py --build build` (`--bare` drops the per-control
@@ -92,7 +105,18 @@ departs from it.
 - All host parameters are 0..1 and mapped in `source/Controls.cpp`; options hold the
   element index.
 - **Index 0 is sacrificial**: Arena hides a mixer's first parameter, so it is Linear Light
-  (on). Arena binds a parameter named `Opacity` to the layer fader.
+  (on). Arena binds a parameter named `Opacity` to the layer fader. Linear Light stays
+  parked there by design: moving Opacity to index 0 would make Linear Light reachable in
+  Arena. That is an open choice, not done.
+- **Never start a thread from a plugin constructor or a static initialiser**: dlclose holds
+  dyld's loader lock. Slow one-time work goes in the first InitGL; the constructor touches
+  no disk (`--construct`).
+- **The governor** (`Shaders.h`, `kGovernorBudgetMs` 40, `kGovernorMaxLevel` 3): GPU timer
+  queries read only when ready, never waited on; two frames over budget go one level coarser
+  (Coarse = 2^level), thirty well under go finer. Coarse > 1 builds the table from blocks
+  of Src and draws the light (ShowLight) at 1/Coarse into `LightBuffer`, then the Screen
+  pass composites it (UseLight). A software renderer, by GL_RENDERER name, starts at
+  Coarse 8. On a GPU it never engages.
 - GLSL reserved words must not be identifiers; `verify.sh` greps for them.
 - Override `SetTextParameter` to return `FF_SUCCESS` for the About block, or no host can
   instantiate the plugin.
@@ -130,7 +154,11 @@ departs from it.
 - Loaded in Resolume Arena on both platforms on test pictures only (README Status): never
   with a keyed performer or a camera mask, never timed inside Resolume; the hub's mask has
   never been fed to it.
-- No OpenFX port, no presets.
+- No OpenFX port, no presets. No Arena presets either: it is a mixer, and the fleet's
+  preset kit mounts effects and sources only.
+- v0.1.1 has loaded in Arena 7.29 on macOS (2026-12-05: registered, offered as a Blend
+  Mode, 29 of 30 shown, Occluder and Screen writes taken over REST). v0.1.1 on Windows:
+  WINDOWS_PENDING.
 
 ## Diagnostics
 
@@ -139,6 +167,8 @@ departs from it.
     ~/Library/Logs/penumbra/penumbra.YYYY-MM-DD.log
     %LOCALAPPDATA%\penumbra\logs\penumbra.YYYY-MM-DD.log
 
-`PENUMBRA_LOG_DIR` overrides the folder. It logs the first frame's sizes, the table's size
+`PENUMBRA_LOG_DIR` overrides the folder. `diag::init()` runs only from InitGL, so the
+folder is made on the first draw, never by the constructor; lines logged before it
+(SetHostInfo) are held in memory, at most 32, and written once it opens. It logs the first frame's sizes, the table's size
 and Q, each change of Opacity, up to 400 lines an instance (the only evidence a host gives of what drives a mixer's fader) and every guard
 that refused a frame.

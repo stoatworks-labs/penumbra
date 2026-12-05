@@ -44,11 +44,39 @@ nothing lights has shares 0 and L = 1. A black lamp (all shares 0) is skipped.
    1080p table is 3 passes an axis.
 3. **Screen**: per lamp, `axisOf` cuts the box [c − h, c + h] at the frame on each axis and
    returns four table indices (the part texel at each end and the run of whole texels
-   between) and each run's weight. `occluded` fetches the 4×4 corners (16 `texelFetch`es)
-   and forms nine exact integer box sums, weighted and summed in float, over the box's
-   length × height × Q. Two branches are exact by construction: every texel the box touches
-   summing to 0 returns 0; the box wholly on the frame and every texel under it at Q returns
-   1. A box narrower than 1/256 texel is a point: the texel under its centre.
+   between) and each run's weight. `occluded` first fetches only the table's four outer
+   corners, the sum of every texel the box touches. Two branches are exact by construction:
+   that sum 0 returns 0; the box wholly on the frame and every texel under it at Q returns
+   1. Only a box over an occluder edge goes on to fetch all 4×4 corners (16 `texelFetch`es)
+   and form nine exact integer box sums, weighted and summed in float, over the box's
+   length × height × Q. Since v0.1.1; the output is byte-identical to the 16-fetch-always
+   v0.1.0 (1080p on the software renderer about 3.5 s → 2.0 s a frame). A box narrower than
+   1/256 texel is a point: the texel under its centre.
+
+**The governor (v0.1.1).** The plugin's picture has no state from one frame to the next;
+the governor's level is the one exception. GPU timer queries (four in flight) are read only
+when `GL_QUERY_RESULT_AVAILABLE` says so, never waited on. Two frames over
+`kGovernorBudgetMs` (40 ms) step it one level coarser, up to `kGovernorMaxLevel` 3
+(Coarse = 2^level, so 8); thirty frames well under step it finer. At Coarse > 1 the Convert
+pass averages Coarse × Coarse blocks of Src (never its padding) into a table 1/Coarse the
+size, the Screen pass draws the light alone (ShowLight) into `LightBuffer` at 1/Coarse of
+the output, and the Screen pass again (UseLight) stretches it over the full-size Dest and
+lights it; a light within a half-float step of 1 is taken as 1, so an unshadowed channel is
+still the input's own. InitGL starts a software renderer (by GL_RENDERER: llvmpipe,
+softpipe, Software, SwiftShader, Basic Render) at Coarse 8. On a GPU the budget is never
+reached and the picture is the shipped one, byte for byte. Measured by `--governor`
+(2026-12-05): 640×360 Luma over a clip on Apple's software renderer 572.83 ms as shipped,
+53.46 ms at Coarse 8; 1080p on the M4 Max 0.73 ms as shipped.
+
+**GL state (v0.1.1).** `GLState` saves and restores the program, textures on units 0–2,
+the draw and read framebuffers, the renderbuffer, pack/unpack alignment and pixel buffers,
+and the blend equation, around InitGL and DeInitGL as well as each frame, and binds no
+pixel buffer while drawing: a host's bound unpack buffer made the first frame's table
+allocation fail. `--glstate` checks it.
+
+**No disk at construction (v0.1.1).** `diag::init()` runs only from InitGL; lines logged
+before it (SetHostInfo) are held in memory, at most 32. `--construct` checks the
+constructor is microseconds and makes no folder.
 
 A box that hangs off the frame is cut there (no occluder lies outside it) but keeps its
 **full length as the divisor**: the part of a lamp seen past the frame's edge is seen
@@ -138,6 +166,11 @@ shadow reaches is the input's value to the bit. When Dest's used size is the out
   `external/ffgl` only.
 - **oxbow is an effect host**: it hands a mixer one input, so `selftest` must fail on frame 0,
   and verify requires exactly that, plus `probe`'s inputs 2..2.
+- **Never start a thread from a plugin constructor or a static initialiser.** dlclose holds
+  dyld's loader lock, so a host unloading the plugin can deadlock on it. Slow one-time work
+  goes in the first InitGL.
+- **One full verify once stopped silently** inside mutate.sh's "On White subtracting the
+  white" mutant, with no summary line, and passed on a rerun (2026-12-05). Unexplained.
 - **The shell.** zsh treats `=====` as a command (`=word` expansion); the contact-sheet
   scripts are bash. macOS has no `timeout` (perl's alarm) and no `cat -A` (`cat -vet`).
   Heredocs hang without a writable `TMPDIR`.
@@ -148,7 +181,8 @@ Verified on this Mac's GPU and Apple's software renderer, at 640×360 and 320×1
 `putest` (numbers in the README's table): the primaries' shadows exact, other lamp sets to
 4.2e-8; the penumbra widths equal to the closed form to the fourth decimal; the 3D ray cast
 to 2.1e-6; the parting to 6.9e-6 px; nothing blocked bit-exact; the alpha bit-exact;
-linear-light sums; Opacity; resizes; the guards and the padding; the host's GL state.
+linear-light sums; Opacity; resizes; the guards and the padding; the host's GL state
+through InitGL, a frame and DeInitGL; the constructor; the governor's steps.
 
 Assumed, and said so in the README:
 
@@ -216,8 +250,9 @@ Apple's software renderer (all ten GL checks, about a minute and a half).
 
 ## The negative controls and mutants
 
-`SetFaultForTest` builds the wrong answer into the real plugin; 37 negatives in all, each
-caught at both rasters (the counts are assertions failed at 640×360):
+`SetFaultForTest` builds the wrong answer into the real plugin; 41 negatives in all (verify's
+count, both rasters), each caught at both rasters (the counts are assertions failed at
+640×360):
 
 | check | the wrong answer | failed |
 | --- | --- | --- |
@@ -237,6 +272,8 @@ caught at both rasters (the counts are assertions failed at 640×360):
 | linear | lamp colours used as picked, not decoded | 1 |
 | opacity | Opacity as a gamma-space crossfade | 2 |
 | resize | the table never reallocated after the first frame | 3 |
+| governor | `kFaultNoGovernor` (bit 16): the governor never coarsens, however slow the frames | 2 |
+| governor | `kFaultCoarseScale` (bit 17): the coarse light pass mapped at the output's scale, not its own | 1 |
 | mutation | one character of the screen shader (`i0 + 1` → `i0 - 1`) through the shader hook | 7 |
 
 `tools/mutate.sh`: 29 one-character mutants, 29 caught, each in a temporary tree, arm64,
@@ -417,7 +454,20 @@ quit with Quit, not Save & Quit; the .avc's mtime was unchanged. Registered `PU0
 1920x1088`, `table 1921x1081, Q 255`; the composition snapshot showed the shadows on the
 1280x720 still, centred in the 1920x1080 composition.
 
+## What v0.1.1 showed in Arena (2026-12-05)
+
+**macOS: Arena 7.29.0 33052**, a local build installed by the fleet kit: Arena's log
+registers `'SW Penumbra' uid: PU01 category: 2`; it is offered as a Blend Mode; the mixer
+lists 29 of 30 parameters, Linear Light (index 0) hidden and Opacity listed as the layer's
+fader; REST writes to Occluder and Screen were taken. The check script's one FAIL line
+assumes Opacity sits at index 0; it does not, by design. **Windows: WINDOWS_PENDING.**
+
 ## Open questions
+
+- **Linear Light stays at index 0 by design.** Moving Opacity to index 0 would make Linear
+  Light reachable in Arena; an open choice, not done.
+- **No Arena presets**: it is a mixer, and the fleet's preset kit mounts effects and sources
+  only.
 
 - **Depth, in v0.2**: `Distance From: Control / Occluder Red`, opt-in, once the hub defines
   how it packs distance into its mask.
