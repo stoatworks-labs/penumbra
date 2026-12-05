@@ -19,7 +19,9 @@
 #                 no warning in this repo's own code
 #   checks        the plugin's claims, measured at TWO rasters (640x360 and
 #                 320x180), each with negative controls built into the real
-#                 plugin, and one character of the shipped GLSL mutated
+#                 plugin, and one character of the shipped GLSL mutated; the
+#                 first constructor (under 1 ms, no disk), a host's own GL
+#                 state through InitGL/frame/DeInitGL, and the governor
 #   software      the same checks on Apple's software renderer, which is
 #                 what a GPU-less runner gets: a check calibrated on this
 #                 Mac's GPU fails here before it fails anywhere else
@@ -170,7 +172,7 @@ step "checks (this Mac's GPU, 640x360 and 320x180)"
 #---------------------------------------------------------------------------
 # Every claim the README makes. Each GL check runs at both rasters itself and
 # carries its own negative controls; --names needs no GL.
-CHECKS="names mixer unchanged colour penumbra parting alpha linear opacity resize mutation"
+CHECKS="names construct glstate governor mixer unchanged colour penumbra parting alpha linear opacity resize mutation"
 negatives=0
 for check in $CHECKS; do
 	if out=$( "$PUTEST" --$check 2>&1 ); then

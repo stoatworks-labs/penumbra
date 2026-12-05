@@ -23,6 +23,16 @@
        box sums, weighted by the box's fractional edges -- then the light,
        1 - sum of share x occluded, and the clip times the light.
 
+    **The governor.** A frame the GPU timer says took longer than
+    `kGovernorBudgetMs` steps the plugin to a coarser raster: the table built
+    from Coarse x Coarse blocks of Src, and the light worked out by the
+    Screen pass (ShowLight) into a buffer at 1/Coarse of the output, then
+    stretched over the frame by a cheap composite (the Screen pass again,
+    UseLight). On a GPU it never engages -- 4K costs a few milliseconds -- so
+    the picture there is the shipped one, bit for bit. On a software
+    renderer it is what keeps one frame from holding the host's GL thread
+    for seconds (`putest --governor`).
+
     Every position comes from `floor( gl_FragCoord.xy )`, an integer, never
     from an interpolated uv (wipe's CI lesson). The vertex shader passes
     nothing but the position.
@@ -44,6 +54,11 @@ std::string AssembleVertex();
 
 /// The prefix passes' radix: taps per pass. Three passes cover 4096 texels.
 inline constexpr int kRadix = 16;
+
+/// The governor: GPU milliseconds a frame may take before the plugin goes
+/// coarser, and the coarsest it goes (Coarse = 2^level).
+inline constexpr double kGovernorBudgetMs = 40.0;
+inline constexpr int kGovernorMaxLevel    = 3;
 
 /// The negative controls' bitmask, shared with the CPU side. The shipped
 /// plugin always carries 0; only the harness sets any of these. The bits the
@@ -67,6 +82,8 @@ enum Fault : int
 	kFaultGammaShares   = 1 << 13,///< lamp colours used as picked, not decoded -- --linear
 	kFaultCrossfade     = 1 << 14,///< shader: Opacity as a gamma-space crossfade -- --opacity
 	kFaultKeepTable     = 1 << 15,///< the table never reallocated after the first frame -- --resize
+	kFaultNoGovernor    = 1 << 16,///< the governor never coarsens, however slow the frames -- --governor
+	kFaultCoarseScale   = 1 << 17,///< the coarse light pass mapped at the output's scale, not its own -- --governor
 };
 
 } // namespace penumbra

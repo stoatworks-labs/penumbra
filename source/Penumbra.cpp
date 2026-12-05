@@ -78,6 +78,24 @@ void drawInto( const TableBuffer& target, FFGLScreenQuad& quadToDraw )
 	glViewport( 0, 0, target.Width(), target.Height() );
 	quadToDraw.Draw();
 }
+
+/// Bind the governor's light buffer for its pass, its whole extent. The
+/// caller sets the uniforms and draws.
+void bindLight( const LightBuffer& target )
+{
+	glBindFramebuffer( GL_FRAMEBUFFER, target.Framebuffer() );
+	glViewport( 0, 0, target.Width(), target.Height() );
+}
+
+/// A software rasteriser, by the name its driver gives: where the governor
+/// starts at its coarsest rather than spend the first frames finding out.
+bool softwareRenderer( const std::string& renderer )
+{
+	for( const char* name : { "llvmpipe", "softpipe", "Software", "SwiftShader", "Basic Render" } )
+		if( renderer.find( name ) != std::string::npos )
+			return true;
+	return false;
+}
 } // namespace
 
 Penumbra::Penumbra()
@@ -177,13 +195,17 @@ Penumbra::Penumbra()
 
 	FFGLLog::LogToHost( "Created Penumbra mixer" );
 
-	diag::init();
+	//No diag::init() here: it makes the log folder, and a constructor must
+	//take microseconds (Arena 7.29 deletes the SDK's prototype behind a slow
+	//one). The first InitGL opens the log (`putest --construct`).
 	instance = ++gInstances;
 }
 
 //---------------------------------------------------------------------------
 FFResult Penumbra::InitGL( const FFGLViewportStruct* vp )
 {
+	diag::init();
+	ScopedGLState state;
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer=" + glStringOrUnknown( GL_RENDERER )
 	            + " version=" + glStringOrUnknown( GL_VERSION ) );
 
@@ -200,6 +222,13 @@ FFResult Penumbra::InitGL( const FFGLViewportStruct* vp )
 		diag::error( "quad geometry failed to initialise" );
 		DeInitGL();
 		return FF_FAIL;
+	}
+
+	const std::string renderer = glStringOrUnknown( GL_RENDERER );
+	if( governor.budgetMs > 0.0 && softwareRenderer( renderer ) )
+	{
+		governor.level = kGovernorMaxLevel;
+		diag::info( "software renderer (" + renderer + "): the governor starts at Coarse " + std::to_string( 1 << governor.level ) );
 	}
 
 	diag::info( "initialised, viewport " + std::to_string( vp ? vp->width : 0 ) + "x" + std::to_string( vp ? vp->height : 0 )
@@ -303,9 +332,14 @@ FFResult Penumbra::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// The table covers Src's USED area -- its hardware padding is not
 	// the occluder (kFaultPaddedTable builds the bug in).
 	//-----------------------------------------------------------------
+	//The governor's coarse factor: 1 unless frames have been over budget.
+	PollGovernor();
+	const int coarse  = ( fault & kFaultNoGovernor ) ? 1 : 1 << governor.level;
 	const bool padded = ( fault & kFaultPaddedTable ) != 0;
-	const int tableW  = static_cast< int >( padded ? src.HardwareWidth : src.Width );
-	const int tableH  = static_cast< int >( padded ? src.HardwareHeight : src.Height );
+	const int usedW   = static_cast< int >( padded ? src.HardwareWidth : src.Width );
+	const int usedH   = static_cast< int >( padded ? src.HardwareHeight : src.Height );
+	const int tableW  = ( usedW + coarse - 1 ) / coarse;
+	const int tableH  = ( usedH + coarse - 1 ) / coarse;
 	const bool shared = ( fault & kFaultSharedScale ) != 0;
 	const Setup s     = Plan( asked(), outW, outH, tableW, tableH, shared ? static_cast< int >( dest.Width ) : tableW,
                           shared ? static_cast< int >( dest.Height ) : tableH, fault );
@@ -314,6 +348,7 @@ FFResult Penumbra::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	//Everything below changes GL state; all of it goes back on the way out,
 	//whichever way out it is.
 	ScopedGLState state;
+	state.saved.restoreTextures = ( fault & kFaultLeaveBound ) == 0;
 	glDisable( GL_BLEND );
 
 	//The buffers, before anything is bound for the frame.
@@ -324,6 +359,18 @@ FFResult Penumbra::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
 		return FF_FAIL;
 	}
+	//The light buffer exists only while the governor is coarse.
+	const int lightW = ( outW + coarse - 1 ) / coarse;
+	const int lightH = ( outH + coarse - 1 ) / coarse;
+	if( coarse == 1 )
+		light.Destroy();
+	else if( !light.Ensure( lightW, lightH ) )
+	{
+		LogGuard( 64u, "a light buffer the GL would not make" );
+		glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
+		return FF_FAIL;
+	}
+	const int timing = BeginGovernorQuery();
 	if( tableW != loggedTableW || tableH != loggedTableH )
 	{
 		diag::info( "table " + std::to_string( tableW + 1 ) + "x" + std::to_string( tableH + 1 ) + ", Q " + std::to_string( s.levels ) + " (instance #"
@@ -340,6 +387,8 @@ FFResult Penumbra::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	convertShader.Set( "Occluder", 0 );
 	convertShader.Set( "Luma", s.asked.occluder == OccluderKind::Luma ? 1 : 0 );
 	convertShader.Set( "Levels", static_cast< int >( s.levels ) );
+	convertShader.Set( "Coarse", coarse );
+	glUniform2i( convertShader.FindUniform( "SrcSize" ), usedW, usedH );
 	drawInto( table[ 0 ], quad );
 
 	//-----------------------------------------------------------------
@@ -367,22 +416,22 @@ FFResult Penumbra::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 
 	//-----------------------------------------------------------------
 	// 3. The screen, into the host's framebuffer at the host's viewport.
+	// Coarse: first the light alone (ShowLight) into the light buffer at
+	// 1/coarse of the output, then the screen lit by it (UseLight).
 	//-----------------------------------------------------------------
-	glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
-	glViewport( state.saved.viewport[ 0 ], state.saved.viewport[ 1 ], state.saved.viewport[ 2 ], state.saved.viewport[ 3 ] );
 	glUseProgram( screenShader.GetGLID() );
 	bindUnit( 0, dest.Handle );
 	bindUnit( 1, table[ from ].Texture() );
 	screenShader.Set( "Screen", 0 );
 	screenShader.Set( "Table", 1 );
+	//Coarse 1 never reads Light; it points at Screen's unit (same sampler
+	//type) so the shipped path touches no third unit at all.
+	screenShader.Set( "Light", coarse > 1 ? 2 : 0 );
 
 	const FFGLTexCoords maxDest = GetMaxGLTexCoords( dest );
 	screenShader.Set( "MaxUVScreen", maxDest.s, maxDest.t );
 	screenShader.Set( "HalfTexelScreen", 0.5f / static_cast< float >( dest.Width ), 0.5f / static_cast< float >( dest.Height ) );
-	screenShader.Set( "ScreenExact", static_cast< int >( dest.Width ) == outW && static_cast< int >( dest.Height ) == outH ? 1 : 0 );
-	glUniform2i( screenShader.FindUniform( "OutSize" ), outW, outH );
 	glUniform2i( screenShader.FindUniform( "TableSize" ), tableW, tableH );
-	screenShader.Set( "Scale", static_cast< float >( s.scale[ 0 ] ), static_cast< float >( s.scale[ 1 ] ) );
 	static const char* const offsetNames[ kLamps ] = { "Offset[0]", "Offset[1]", "Offset[2]" };
 	static const char* const halfNames[ kLamps ]   = { "HalfSize[0]", "HalfSize[1]", "HalfSize[2]" };
 	static const char* const shareNames[ kLamps ]  = { "Share[0]", "Share[1]", "Share[2]" };
@@ -400,24 +449,47 @@ FFResult Penumbra::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	screenShader.Set( "Levels", static_cast< int >( s.levels ) );
 	screenShader.Set( "Linear", s.asked.linear ? 1 : 0 );
 	screenShader.Set( "OnWhite", s.asked.screen == ScreenKind::OnWhite ? 1 : 0 );
-	screenShader.Set( "ShowLight", s.asked.view == ViewKind::Light ? 1 : 0 );
 	screenShader.Set( "Fault", fault );
+	const int screenExact = static_cast< int >( dest.Width ) == outW && static_cast< int >( dest.Height ) == outH ? 1 : 0;
+
+	if( coarse > 1 )
+	{
+		bindLight( light );
+		screenShader.Set( "ScreenExact", 0 );
+		glUniform2i( screenShader.FindUniform( "OutSize" ), lightW, lightH );
+		const bool unscaled = ( fault & kFaultCoarseScale ) != 0;
+		screenShader.Set( "Scale", static_cast< float >( s.scale[ 0 ] * ( unscaled ? 1.0 : static_cast< double >( outW ) / lightW ) ),
+		                  static_cast< float >( s.scale[ 1 ] * ( unscaled ? 1.0 : static_cast< double >( outH ) / lightH ) ) );
+		screenShader.Set( "ShowLight", 1 );
+		screenShader.Set( "UseLight", 0 );
+		screenShader.Set( "Light", 0 );//not the buffer being drawn into
+		quad.Draw();
+		bindUnit( 2, light.Texture() );
+		screenShader.Set( "Light", 2 );
+	}
+
+	glBindFramebuffer( GL_FRAMEBUFFER, pGL->HostFBO );
+	glViewport( state.saved.viewport[ 0 ], state.saved.viewport[ 1 ], state.saved.viewport[ 2 ], state.saved.viewport[ 3 ] );
+	screenShader.Set( "ScreenExact", screenExact );
+	glUniform2i( screenShader.FindUniform( "OutSize" ), outW, outH );
+	screenShader.Set( "Scale", static_cast< float >( s.scale[ 0 ] ), static_cast< float >( s.scale[ 1 ] ) );
+	screenShader.Set( "ShowLight", s.asked.view == ViewKind::Light ? 1 : 0 );
+	screenShader.Set( "UseLight", coarse > 1 ? 1 : 0 );
 
 	quad.Draw();
+	if( timing >= 0 )
+		glEndQuery( GL_TIME_ELAPSED );
 
-	//Leave nothing bound: after DeInitGL a table left on unit 1 is a deleted
-	//texture in the host's context.
-	if( fault & kFaultLeaveBound )
-		glActiveTexture( GL_TEXTURE0 );
-	else
-		unbindTextureUnits( 2 );
-	glUseProgram( 0 );
+	//The guard puts back the host's textures on both units, its program and
+	//its framebuffers: after DeInitGL a table left on unit 1 would be a
+	//deleted texture in the host's context.
 	return FF_SUCCESS;
 }
 
 //---------------------------------------------------------------------------
 FFResult Penumbra::DeInitGL()
 {
+	ScopedGLState state;
 	if( frames > 0 )
 		diag::info( "DeInitGL after " + std::to_string( frames ) + " frames, last Opacity " + std::to_string( params[ PT_OPACITY ] )
 		            + " (instance #" + std::to_string( instance ) + ")" );
@@ -427,7 +499,94 @@ FFResult Penumbra::DeInitGL()
 	quad.Release();
 	table[ 0 ].Destroy();
 	table[ 1 ].Destroy();
+	light.Destroy();
+	for( int i = 0; i < Governor::kQueries; ++i )
+	{
+		if( governor.query[ i ] != 0 )
+			glDeleteQueries( 1, &governor.query[ i ] );
+		governor.query[ i ]   = 0;
+		governor.pending[ i ] = false;
+	}
 	return FF_SUCCESS;
+}
+
+//---------------------------------------------------------------------------
+// The governor.
+//---------------------------------------------------------------------------
+void Penumbra::PollGovernor()
+{
+	for( int i = 0; i < Governor::kQueries; ++i )
+	{
+		if( !governor.pending[ i ] )
+			continue;
+		GLint available = 0;
+		glGetQueryObjectiv( governor.query[ i ], GL_QUERY_RESULT_AVAILABLE, &available );
+		if( !available )
+			continue;
+		GLuint64 ns = 0;
+		glGetQueryObjectui64v( governor.query[ i ], GL_QUERY_RESULT, &ns );
+		governor.pending[ i ] = false;
+		//A frame drawn at another level says nothing about this one.
+		if( governor.queryLevel[ i ] == governor.level )
+			Judge( static_cast< double >( ns ) / 1.0e6 );
+	}
+}
+
+int Penumbra::BeginGovernorQuery()
+{
+	if( governor.budgetMs <= 0.0 || ( fault & kFaultNoGovernor ) )
+		return -1;
+	//The host's own timer query, if it has one running, is left alone: GL
+	//allows one per target, and a second Begin is an error in its context.
+	GLint current = 0;
+	glGetQueryiv( GL_TIME_ELAPSED, GL_CURRENT_QUERY, &current );
+	if( current != 0 )
+		return -1;
+	for( int i = 0; i < Governor::kQueries; ++i )
+		if( !governor.pending[ i ] )
+		{
+			if( governor.query[ i ] == 0 )
+				glGenQueries( 1, &governor.query[ i ] );
+			glBeginQuery( GL_TIME_ELAPSED, governor.query[ i ] );
+			governor.pending[ i ]    = true;
+			governor.queryLevel[ i ] = governor.level;
+			return i;
+		}
+	//All four still in flight: this frame goes untimed rather than wait.
+	return -1;
+}
+
+void Penumbra::Judge( double ms )
+{
+	governor.lastMs = ms;
+	const int was   = governor.level;
+	if( ms > governor.budgetMs )
+	{
+		governor.under = 0;
+		if( ++governor.over >= 2 && governor.level < kGovernorMaxLevel )
+		{
+			++governor.level;
+			governor.over = 0;
+		}
+	}
+	else if( governor.level > 0 && ms < governor.budgetMs / 8.0 )
+	{
+		//A level finer costs about four times this: still under half the budget.
+		governor.over = 0;
+		if( ++governor.under >= 30 )
+		{
+			--governor.level;
+			governor.under = 0;
+		}
+	}
+	else
+		governor.over = governor.under = 0;
+	if( governor.level != was && governor.linesLogged < 50 )
+	{
+		++governor.linesLogged;
+		diag::info( "governor: " + std::to_string( ms ) + " ms a frame, Coarse " + std::to_string( 1 << was ) + " -> "
+		            + std::to_string( 1 << governor.level ) + " (instance #" + std::to_string( instance ) + ")" );
+	}
 }
 
 //---------------------------------------------------------------------------

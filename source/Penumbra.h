@@ -8,6 +8,7 @@
 #include "StoatworksAboutParams.h"
 #include "Model.h"
 #include "TableBuffer.h"
+#include "Shaders.h"
 
 #include <string>
 
@@ -28,9 +29,11 @@
     there was measured, and several things the SDK's headers imply are not
     true.
 
-    It has no state from one frame to the next. It does hold two buffers
-    (the summed-area table's ping-pong), sized to Src, rebuilt in full every
-    frame and reallocated when Src's size changes (`--resize`).
+    Its picture has no state from one frame to the next. It does hold two
+    buffers (the summed-area table's ping-pong), sized to Src, rebuilt in
+    full every frame and reallocated when Src's size changes (`--resize`);
+    and the governor's level, which only a GPU too slow for the frame ever
+    moves off the shipped picture (`--governor`, Shaders.h).
 */
 class Penumbra : public CFFGLPlugin
 {
@@ -93,6 +96,30 @@ public:
 		fragmentOverride = text;
 	}
 
+	/// The governor's budget, in GPU milliseconds a frame; 0 or less turns
+	/// it off (level 0 for ever, no timer queries) -- what every check but
+	/// --governor runs with, so a slow software renderer measures the
+	/// shipped arithmetic. Call before InitGL to skip the software-renderer
+	/// head start as well.
+	void SetGovernorBudgetForTest( double ms )
+	{
+		governor.budgetMs = ms;
+		if( ms <= 0.0 )
+			governor.level = 0;
+	}
+
+	/// The governor's level: Coarse is 2^level. 0 is the shipped picture.
+	int GovernorLevelForTest() const
+	{
+		return governor.level;
+	}
+
+	/// The last frame time the GPU timer reported, ms; negative before one.
+	double GovernorLastMsForTest() const
+	{
+		return governor.lastMs;
+	}
+
 	/// The lamps' parameters, in the order each lamp's block declares them.
 	enum LampField : FFUInt32
 	{
@@ -151,6 +178,28 @@ private:
 	ffglex::FFGLShader screenShader;
 	ffglex::FFGLScreenQuad quad;
 	penumbra::TableBuffer table[ 2 ];
+	penumbra::LightBuffer light;
+
+	/// What keeps a frame on a software renderer from holding the host's GL
+	/// thread for seconds: GPU timer queries, read only once the GL says
+	/// they are ready (never a wait), and a level that goes coarser after two
+	/// frames over budget and finer after thirty well under it. See Shaders.h.
+	struct Governor
+	{
+		static constexpr int kQueries = 4;
+		GLuint query[ kQueries ]   = {};
+		int queryLevel[ kQueries ] = {};
+		bool pending[ kQueries ]   = {};
+		int level                  = 0;
+		int over                   = 0;
+		int under                  = 0;
+		double budgetMs            = penumbra::kGovernorBudgetMs;
+		double lastMs              = -1.0;
+		int linesLogged            = 0;
+	} governor;
+	void PollGovernor();
+	int BeginGovernorQuery();
+	void Judge( double ms );
 
 	penumbra::Setup lastSetup;
 

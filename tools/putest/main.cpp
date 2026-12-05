@@ -9,6 +9,9 @@
         putest --out /tmp/f.png      a picture, through the real plugin
         putest --list                every parameter, for the sweep
         putest --names               no name over 16 bytes or duplicated; index 0 is Linear Light
+        putest --construct           the first constructor: under 1 ms, no disk; the log waits for InitGL
+        putest --glstate             a host's own GL state survives InitGL, a frame and DeInitGL
+        putest --governor            slow frames go coarser (software renderers start there); fast ones are the shipped picture
         putest --mixer               the guards; two inputs, two sizes; the padding never occludes
         putest --unchanged           nothing blocked gives Dest, to the bit
         putest --colour              each shadow is exactly the sum of the lamps it can see
@@ -280,6 +283,515 @@ void stateCheck( int fault )
 	Check( program == 0 && fbo == static_cast< GLint >( rig.out.fbo ) && viewport[ 2 ] == 320 && viewport[ 3 ] == 180,
 	       "no program is left in use; the host's framebuffer and viewport are back" );
 	Check( blend && src == GL_SRC_ALPHA && dst == GL_ONE_MINUS_SRC_ALPHA && clearColour[ 2 ] == 0.3f, "the host's blend and clear colour are back" );
+}
+
+//---------------------------------------------------------------------------
+// --construct: the process's FIRST constructor takes under a millisecond and
+// touches no disk; the log folder and file wait for InitGL, and a line
+// logged before it (SetHostInfo's) is kept, not lost. Arena 7.29 deletes the
+// SDK's prototype mid-instantiateGL behind a slow constructor (fleet fact 5).
+// Run before anything else in the process has constructed a Penumbra.
+//---------------------------------------------------------------------------
+bool pathExists( const std::string& path )
+{
+	struct stat info {};
+	return ::stat( path.c_str(), &info ) == 0;
+}
+
+int runConstruct()
+{
+	std::printf( "the first constructor in the process: microseconds, no disk\n\n" );
+	char folder[] = "/tmp/putest-construct.XXXXXX";
+	if( ::mkdtemp( folder ) == nullptr )
+	{
+		Check( false, "a scratch folder for the log" );
+		return 1;
+	}
+	//Two levels the plugin would have to make, with a quote in one: the old
+	//shell `mkdir -p` broke on a quote in $HOME.
+	const std::string logs = std::string( folder ) + "/it's/logs";
+	::setenv( "PENUMBRA_LOG_DIR", logs.c_str(), 1 );
+
+	const auto start   = std::chrono::steady_clock::now();
+	Penumbra* plugin   = new Penumbra();
+	const double first = std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - start ).count();
+	const bool madeAtConstruct = pathExists( logs );
+	plugin->SetHostInfo( "putest", "construct" );
+	const bool madeAtHostInfo = pathExists( logs );
+
+	double worst = 0.0;
+	for( int i = 0; i < 20; ++i )
+	{
+		const auto t0 = std::chrono::steady_clock::now();
+		Penumbra* another = new Penumbra();
+		worst = std::max( worst, std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - t0 ).count() );
+		delete another;
+	}
+	Check( first < 1.0, fmt( "the process's first constructor takes %.3f ms (limit 1 ms)", first ) );
+	Check( worst < 1.0, fmt( "the next 20 take at most %.3f ms each", worst ) );
+	Check( !madeAtConstruct, std::string( "the constructor makes no log folder" ) + ( madeAtConstruct ? " (it made " + logs + ")" : "" ) );
+	Check( !madeAtHostInfo, "SetHostInfo makes no log folder either" );
+
+	CGLContextObj context = createContext();
+	if( context == nullptr )
+	{
+		Check( false, "an OpenGL context for InitGL" );
+		return 1;
+	}
+	FFGLViewportStruct viewport = { 0, 0, 320, 180 };
+	const bool initialised      = plugin->InitGL( &viewport ) == FF_SUCCESS;
+	std::string text;
+	{
+		DIR* dir = ::opendir( logs.c_str() );
+		if( dir != nullptr )
+		{
+			while( dirent* entry = ::readdir( dir ) )
+				if( entry->d_name[ 0 ] != '.' )
+				{
+					std::ifstream file( logs + "/" + entry->d_name );
+					std::stringstream all;
+					all << file.rdbuf();
+					text += all.str();
+				}
+			::closedir( dir );
+		}
+	}
+	Check( initialised && pathExists( logs ), "InitGL makes the log folder, through a quote in the path" );
+	Check( text.find( "plugin loaded build=" ) != std::string::npos && text.find( "GL vendor=" ) != std::string::npos,
+	       "and opens the log: the build line, then InitGL's" );
+	Check( text.find( "host=putest version=construct" ) != std::string::npos, "SetHostInfo's line, logged before InitGL, is in it" );
+	plugin->DeInitGL();
+	delete plugin;
+	CGLSetCurrentContext( nullptr );
+	CGLDestroyContext( context );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --glstate: a host with its OWN state bound -- a vertex array and array
+// buffer, a program, textures on units 0..2 with unit 2 active, separate
+// draw and read framebuffers, a renderbuffer, pack/unpack alignment, a pixel
+// unpack and pack buffer, a blend equation -- gets every one of them back
+// from InitGL, from a frame, and from DeInitGL. And the first frame, whose
+// tables are allocated with the host's unpack buffer bound, renders the same
+// picture as a clean context does (fleet fact 4).
+//---------------------------------------------------------------------------
+struct HostState
+{
+	GLint vao = 0, arrayBuffer = 0, program = 0, active = 0, texture[ 3 ] = {}, draw = 0, read = 0, renderbuffer = 0;
+	GLint packAlign = 0, unpackAlign = 0, packBuffer = 0, unpackBuffer = 0, eqRGB = 0, eqAlpha = 0, viewport[ 4 ] = {};
+	GLint blendSrc = 0, blendDst = 0;
+	GLboolean blend = GL_FALSE;
+	GLfloat clear[ 4 ] = {};
+
+	static HostState Read()
+	{
+		HostState h;
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &h.vao );
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &h.arrayBuffer );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &h.program );
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &h.active );
+		for( int u = 0; u < 3; ++u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &h.texture[ u ] );
+		}
+		glActiveTexture( static_cast< GLenum >( h.active ) );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &h.draw );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &h.read );
+		glGetIntegerv( GL_RENDERBUFFER_BINDING, &h.renderbuffer );
+		glGetIntegerv( GL_PACK_ALIGNMENT, &h.packAlign );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &h.unpackAlign );
+		glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &h.packBuffer );
+		glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &h.unpackBuffer );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &h.eqRGB );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &h.eqAlpha );
+		glGetIntegerv( GL_VIEWPORT, h.viewport );
+		glGetIntegerv( GL_BLEND_SRC_RGB, &h.blendSrc );
+		glGetIntegerv( GL_BLEND_DST_RGB, &h.blendDst );
+		h.blend = glIsEnabled( GL_BLEND );
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, h.clear );
+		return h;
+	}
+
+	/// What differs from `want`, by name; empty if nothing.
+	std::string Diff( const HostState& want ) const
+	{
+		std::string out;
+		auto one = [ & ]( const char* what, double got, double expected ) {
+			if( got != expected )
+				out += std::string( " " ) + what + fmt( " %.0f (want %.0f)", got, expected );
+		};
+		one( "vertex-array", vao, want.vao );
+		one( "array-buffer", arrayBuffer, want.arrayBuffer );
+		one( "program", program, want.program );
+		one( "active-unit", active - GL_TEXTURE0, want.active - GL_TEXTURE0 );
+		one( "unit0", texture[ 0 ], want.texture[ 0 ] );
+		one( "unit1", texture[ 1 ], want.texture[ 1 ] );
+		one( "unit2", texture[ 2 ], want.texture[ 2 ] );
+		one( "draw-fbo", draw, want.draw );
+		one( "read-fbo", read, want.read );
+		one( "renderbuffer", renderbuffer, want.renderbuffer );
+		one( "pack-align", packAlign, want.packAlign );
+		one( "unpack-align", unpackAlign, want.unpackAlign );
+		one( "pack-buffer", packBuffer, want.packBuffer );
+		one( "unpack-buffer", unpackBuffer, want.unpackBuffer );
+		one( "blend-eq-rgb", eqRGB, want.eqRGB );
+		one( "blend-eq-alpha", eqAlpha, want.eqAlpha );
+		one( "viewport-w", viewport[ 2 ], want.viewport[ 2 ] );
+		one( "blend", blend, want.blend );
+		one( "blend-src", blendSrc, want.blendSrc );
+		one( "blend-dst", blendDst, want.blendDst );
+		one( "clear-blue", clear[ 2 ], want.clear[ 2 ] );
+		return out;
+	}
+};
+
+struct HostObjects
+{
+	GLuint vao = 0, vbo = 0, texture[ 3 ] = {}, readFbo = 0, renderbuffer = 0, packBuffer = 0, unpackBuffer = 0;
+	ffglex::FFGLShader program;
+
+	void Make()
+	{
+		glGenVertexArrays( 1, &vao );
+		glGenBuffers( 1, &vbo );
+		glBindVertexArray( vao );
+		glBindBuffer( GL_ARRAY_BUFFER, vbo );
+		glBufferData( GL_ARRAY_BUFFER, 64, nullptr, GL_STATIC_DRAW );
+		glBindVertexArray( 0 );
+		for( GLuint& t : texture )
+			t = makeTexture( 4, 4, false, nullptr );
+		glGenFramebuffers( 1, &readFbo );
+		glBindFramebuffer( GL_FRAMEBUFFER, readFbo );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture[ 2 ], 0 );
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+		glGenRenderbuffers( 1, &renderbuffer );
+		glBindRenderbuffer( GL_RENDERBUFFER, renderbuffer );
+		glRenderbufferStorage( GL_RENDERBUFFER, GL_RGBA8, 4, 4 );
+		glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+		//Deliberately tiny: a table allocated from it fails outright.
+		glGenBuffers( 1, &unpackBuffer );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpackBuffer );
+		glBufferData( GL_PIXEL_UNPACK_BUFFER, 16, nullptr, GL_STREAM_DRAW );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glGenBuffers( 1, &packBuffer );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, packBuffer );
+		glBufferData( GL_PIXEL_PACK_BUFFER, 16, nullptr, GL_STREAM_READ );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+		program.Compile( "#version 410 core\nlayout( location = 0 ) in vec4 p;\nvoid main() { gl_Position = p; }\n",
+		                 "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n" );
+	}
+
+	/// Bind all of it, as a host might have when it calls the plugin.
+	void Bind( GLuint drawFbo )
+	{
+		glBindVertexArray( vao );
+		glBindBuffer( GL_ARRAY_BUFFER, vbo );
+		glUseProgram( program.GetGLID() );
+		for( int u = 0; u < 3; ++u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, texture[ u ] );
+		}
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFbo );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
+		glBindRenderbuffer( GL_RENDERBUFFER, renderbuffer );
+		glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 8 );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, packBuffer );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, unpackBuffer );
+		glEnable( GL_BLEND );
+		glBlendEquationSeparate( GL_FUNC_REVERSE_SUBTRACT, GL_MAX );
+		glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO );
+		glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+		glViewport( 0, 0, 320, 180 );
+		glActiveTexture( GL_TEXTURE2 );
+	}
+
+	/// Back to a clean context, for the harness's own uploads and readbacks.
+	static void Clear()
+	{
+		glBindVertexArray( 0 );
+		glBindBuffer( GL_ARRAY_BUFFER, 0 );
+		glUseProgram( 0 );
+		for( int u = 2; u >= 0; --u )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
+			glBindTexture( GL_TEXTURE_2D, 0 );
+		}
+		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+		glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glDisable( GL_BLEND );
+		glBlendEquation( GL_FUNC_ADD );
+		glBlendFunc( GL_ONE, GL_ZERO );
+	}
+};
+
+int runGLState()
+{
+	std::printf( "a host's own GL state survives InitGL, a frame and DeInitGL\n\n" );
+	constexpr int W = 320, H = 180;
+
+	//The reference: the same frame from a clean context.
+	Image reference;
+	{
+		MixRig clean;
+		if( !clean.Init( W, H ) )
+			return 1;
+		clean.UploadDest( screenCard( W, H ) );
+		clean.UploadSrc( figureCard( W, H ) );
+		clean.Render();
+		reference = clean.Pixels();
+	}
+	HostObjects::Clear();
+
+	HostObjects host;
+	host.Make();
+	MixRig rig;
+	rig.out.Init( W, H, false );
+	HostObjects::Clear();
+
+	rig.plugin.SetGovernorBudgetForTest( 0.0 );
+	host.Bind( rig.out.fbo );
+	const HostState before = HostState::Read();
+	FFGLViewportStruct viewport = { 0, 0, W, H };
+	const bool initialised      = rig.plugin.InitGL( &viewport ) == FF_SUCCESS;
+	const std::string afterInit = HostState::Read().Diff( before );
+	Check( initialised && afterInit.empty(), "InitGL leaves the host's state as it found it" + ( afterInit.empty() ? std::string() : ":" + afterInit ) );
+
+	HostObjects::Clear();
+	rig.MakeInputs( InputSpec::Exact( W, H ), InputSpec::Exact( W, H ) );
+	rig.UploadDest( screenCard( W, H ) );
+	rig.UploadSrc( figureCard( W, H ) );
+	rig.process.numInputTextures = 2;
+	rig.process.inputTextures    = rig.inputs;
+	rig.process.HostFBO          = rig.out.fbo;
+	rig.ready                    = true;
+	rig.out.Begin();
+	HostObjects::Clear();
+
+	host.Bind( rig.out.fbo );
+	const FFResult rendered      = rig.plugin.ProcessOpenGL( &rig.process );
+	const std::string afterFrame = HostState::Read().Diff( before );
+	Check( rendered == FF_SUCCESS, "the first frame renders with the host's pixel unpack buffer bound (its tables allocate)" );
+	Check( afterFrame.empty(), "a frame leaves the host's state as it found it" + ( afterFrame.empty() ? std::string() : ":" + afterFrame ) );
+	HostObjects::Clear();
+	const Image seen = rig.Pixels();
+	size_t differ    = 0;
+	for( size_t i = 0; i < seen.size() && i < reference.size(); ++i )
+		differ += seen[ i ] != reference[ i ];
+	Check( seen.size() == reference.size() && differ == 0, fmt( "and draws the clean context's picture (%.0f bytes differ)", differ ) );
+
+	//Again without the unpack buffer, so a plugin that fails the frame above
+	//on it still shows what a frame that renders leaves behind.
+	host.Bind( rig.out.fbo );
+	glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+	const HostState noUnpack      = HostState::Read();
+	const FFResult again          = rig.plugin.ProcessOpenGL( &rig.process );
+	const std::string afterSecond = HostState::Read().Diff( noUnpack );
+	Check( again == FF_SUCCESS && afterSecond.empty(),
+	       "a frame with no unpack buffer bound renders and leaves the host's state too" + ( afterSecond.empty() ? std::string() : ":" + afterSecond ) );
+	HostObjects::Clear();
+
+	//And the governor's coarse path, which binds a third unit, draws into
+	//the light buffer and runs a timer query.
+	rig.plugin.SetGovernorBudgetForTest( 1e-6 );
+	for( int f = 0; f < 40 && rig.plugin.GovernorLevelForTest() < kGovernorMaxLevel; ++f )
+	{
+		rig.out.Begin();
+		rig.plugin.ProcessOpenGL( &rig.process );
+		glFinish();
+	}
+	HostObjects::Clear();
+	host.Bind( rig.out.fbo );
+	const FFResult coarseFrame   = rig.plugin.ProcessOpenGL( &rig.process );
+	const std::string afterCoarse = HostState::Read().Diff( before );
+	Check( rig.plugin.GovernorLevelForTest() == kGovernorMaxLevel && coarseFrame == FF_SUCCESS && afterCoarse.empty(),
+	       fmt( "a coarse frame (Coarse %.0f) leaves it too", 1 << rig.plugin.GovernorLevelForTest() )
+	           + ( afterCoarse.empty() ? std::string() : ":" + afterCoarse ) );
+	HostObjects::Clear();
+
+	host.Bind( rig.out.fbo );
+	rig.plugin.DeInitGL();
+	rig.ready                     = false;
+	const std::string afterDeInit = HostState::Read().Diff( before );
+	Check( afterDeInit.empty(), "DeInitGL leaves the host's state as it found it" + ( afterDeInit.empty() ? std::string() : ":" + afterDeInit ) );
+	HostObjects::Clear();
+	rig.out.Release();
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --governor: a frame over the GPU budget steps the plugin coarser, two
+// frames at a time, to Coarse 8 and no further; the coarse picture keeps
+// Dest's alpha everywhere and Dest itself where nothing is blocked, and is
+// the full one within a few codes elsewhere; a budget it is well under brings
+// it back to the shipped picture, byte for byte; a software renderer starts
+// coarse; and on the software renderer the coarse frame costs a fraction of
+// the full one. kFaultNoGovernor (never coarsen) fails it.
+//---------------------------------------------------------------------------
+void governorCheck( int W, int H, int fault )
+{
+	const Image screen = screenCard( W, H );
+	const Image figure = figureCard( W, H );
+	Image reference;
+	{
+		MixRig full;
+		if( !full.Init( W, H ) )
+			return;
+		full.UploadDest( screen );
+		full.UploadSrc( figure );
+		full.Render();
+		reference = full.Pixels();
+	}
+
+	MixRig rig;
+	if( !rig.Init( W, H, false, fault ) )
+	{
+		Check( false, "the rig initialises" );
+		return;
+	}
+	//After InitGL, so a software renderer's head start does not apply: the
+	//steps are what is measured here. Every frame is over this budget.
+	rig.plugin.SetGovernorBudgetForTest( 1e-6 );
+	rig.UploadDest( screen );
+	rig.UploadSrc( figure );
+	int frames = 0;
+	for( ; frames < 40 && rig.plugin.GovernorLevelForTest() < kGovernorMaxLevel; ++frames )
+	{
+		rig.Render();
+		glFinish();
+	}
+	Check( rig.plugin.GovernorLevelForTest() == kGovernorMaxLevel && rig.plugin.GovernorLastMsForTest() > 0.0,
+	       fmt( "frames over budget step it to Coarse %.0f in %.0f frames (the GPU timer read %.4f ms)", 1 << rig.plugin.GovernorLevelForTest(), frames,
+	            rig.plugin.GovernorLastMsForTest() ) );
+	for( int f = 0; f < 10; ++f )
+	{
+		rig.Render();
+		glFinish();
+	}
+	Check( rig.plugin.GovernorLevelForTest() == kGovernorMaxLevel, fmt( "and no further (Coarse %.0f after 10 more)", 1 << rig.plugin.GovernorLevelForTest() ) );
+
+	rig.Render();
+	const Image coarse = rig.Pixels();
+	//Measured where the shipped picture is shadowed (it differs from Dest):
+	//elsewhere both are Dest, and the mean would hide a misplaced shadow.
+	size_t alphaWrong = 0, shadowed = 0;
+	double total = 0.0;
+	for( size_t i = 0; i < coarse.size(); i += 4 )
+	{
+		alphaWrong += coarse[ i + 3 ] != reference[ i + 3 ];
+		const size_t p = i / 4;
+		const int x = static_cast< int >( p % W ), y = static_cast< int >( p / W );
+		const Rgb want = pixelAt( reference, W, x, y ), lit = pixelAt( screen, W, x, y );
+		if( l1( want, lit ) <= 3 )
+			continue;
+		++shadowed;
+		for( int c = 0; c < 3; ++c )
+			total += std::abs( coarse[ i + c ] - reference[ i + c ] );
+	}
+	const double mean = shadowed ? total / ( 3.0 * shadowed ) : 999.0;
+	Check( alphaWrong == 0, fmt( "the coarse picture's alpha is Dest's on every pixel (%.0f wrong)", alphaWrong ) );
+	//A light 8 x 8 pixels a texel blurs each shadow edge over about 8
+	//pixels -- a mean of 4.5 codes at 640x360 and 11.9 at 320x180 on
+	//2026-12-05 -- but the shadows stay where they are: a light pass mapped
+	//at the wrong scale moves them, 34 codes at both.
+	Check( shadowed > 1000 && mean < 20.0, fmt( "over the %.0f shadowed pixels it is the shipped picture to a mean %.2f codes (want < 20)", shadowed, mean ) );
+
+	rig.UploadSrc( flatField( W, H, kBlack, 0 ) );
+	rig.Render();
+	const Image unblocked = rig.Pixels();
+	size_t differ         = 0;
+	{
+		MixRig full;
+		if( full.Init( W, H ) )
+		{
+			full.UploadDest( screen );
+			full.UploadSrc( flatField( W, H, kBlack, 0 ) );
+			full.Render();
+			const Image want = full.Pixels();
+			for( size_t i = 0; i < want.size(); ++i )
+				differ += want[ i ] != unblocked[ i ];
+		}
+	}
+	Check( differ == 0, fmt( "nothing blocked, the coarse picture is still Dest to the byte (%.0f bytes differ)", differ ) );
+
+	rig.UploadSrc( figure );
+	rig.plugin.SetGovernorBudgetForTest( 1e9 );
+	for( frames = 0; frames < 200 && rig.plugin.GovernorLevelForTest() > 0; ++frames )
+	{
+		rig.Render();
+		glFinish();
+	}
+	rig.Render();
+	const Image back = rig.Pixels();
+	differ           = 0;
+	for( size_t i = 0; i < back.size(); ++i )
+		differ += back[ i ] != reference[ i ];
+	Check( rig.plugin.GovernorLevelForTest() == 0 && differ == 0,
+	       fmt( "well under budget it comes back to Coarse %.0f in %.0f frames, the shipped picture to the byte (%.0f bytes differ)",
+	            1 << rig.plugin.GovernorLevelForTest(), frames, differ ) );
+}
+
+double frameCost( MixRig& rig, int frames )
+{
+	rig.Render();
+	glFinish();
+	const auto start = std::chrono::steady_clock::now();
+	for( int f = 0; f < frames; ++f )
+		rig.Render();
+	glFinish();
+	return std::chrono::duration< double, std::milli >( std::chrono::steady_clock::now() - start ).count() / frames;
+}
+
+int runGovernor()
+{
+	std::printf( "the governor: coarser when the GPU is slow, the shipped picture when it is not\n" );
+	atBothRasters( governorCheck, { { kFaultNoGovernor, "a governor that never coarsens" },
+	                                { kFaultCoarseScale, "the coarse light pass mapped at the output's scale, not its own" } } );
+
+	std::printf( "\n the head start, and the cost\n" );
+	const bool software = softwareRenderer();
+	{
+		MixRig rig;
+		rig.governorBudgetMs = kGovernorBudgetMs;
+		if( rig.Init( 320, 180 ) )
+		{
+			const int start = rig.plugin.GovernorLevelForTest();
+			Check( start == ( software ? kGovernorMaxLevel : 0 ),
+			       fmt( "with the shipped budget, InitGL on this renderer starts at Coarse %.0f", 1 << start )
+			           + ( software ? " (a software renderer: its coarsest)" : " (a GPU: the shipped picture)" ) );
+		}
+	}
+	//The worst case for the shipped path: a clip's luma as the occluder, so
+	//every box crosses an edge and takes all sixteen fetches.
+	const int W = software ? 640 : 1920, H = software ? 360 : 1080, frames = software ? 2 : 20;
+	double cost[ 2 ] = {};
+	for( int coarse = 0; coarse < 2; ++coarse )
+	{
+		MixRig rig;
+		rig.governorBudgetMs = coarse ? 1e-6 : 0.0;
+		if( !rig.Init( W, H ) )
+			return 1;
+		rig.UploadDest( screenCard( W, H ) );
+		rig.UploadSrc( screenCard( W, H ) );
+		rig.Set( "Occluder", 1.0f );
+		for( int f = 0; coarse && f < 40 && rig.plugin.GovernorLevelForTest() < kGovernorMaxLevel; ++f )
+		{
+			rig.Render();
+			glFinish();
+		}
+		cost[ coarse ] = frameCost( rig, frames );
+	}
+	std::printf( "  %dx%d, Luma over a clip: %.2f ms a frame as shipped, %.2f ms at Coarse %d\n", W, H, cost[ 0 ], cost[ 1 ], 1 << kGovernorMaxLevel );
+	if( software )
+		Check( cost[ 1 ] < 0.5 * cost[ 0 ], fmt( "on the software renderer the coarsest frame costs %.0f%% of the shipped one (want under 50%%)", 100.0 * cost[ 1 ] / cost[ 0 ] ) );
+	return failures == 0 ? 0 : 1;
 }
 
 int runMixer()
@@ -1565,8 +2077,8 @@ void usage()
 		"  --set \"Name=V\"    a parameter by display name, in host units, or an option by its\n"
 		"                    element name (\"View=Light\"). Repeatable. Unparsable values are refused.\n"
 		"  --list            every parameter, its kind, default and range\n"
-		"  --names --mixer --unchanged --colour --penumbra --parting --alpha --linear\n"
-		"  --opacity --resize --mutation\n"
+		"  --names --construct --glstate --governor --mixer --unchanged --colour --penumbra\n"
+		"  --parting --alpha --linear --opacity --resize --mutation\n"
 		"                    the checks (see the top of tools/putest/main.cpp)\n"
 		"  --bench           ms/frame at 720p, 1080p and 4K (--frames N, default 30)\n"
 		"  --pipe            raw RGBA Dest frames on stdin, raw RGBA frames on stdout\n"
@@ -1598,7 +2110,7 @@ int main( int argc, char** argv )
 	bool wantList = false, wantBench = false, wantPipe = false;
 	std::string scriptPath, srcPath, check;
 	std::vector< std::string > settings;
-	static const char* checks[] = { "--names", "--mixer", "--unchanged", "--colour", "--penumbra", "--parting",
+	static const char* checks[] = { "--names", "--construct", "--glstate", "--governor", "--mixer", "--unchanged", "--colour", "--penumbra", "--parting",
 		                            "--alpha", "--linear", "--opacity", "--resize", "--mutation" };
 
 	for( int i = 1; i < argc; ++i )
@@ -1675,6 +2187,13 @@ int main( int argc, char** argv )
 		return runList();
 	if( check == "--names" )
 		return runNames();
+	if( check == "--construct" )
+	{
+		const int constructed = runConstruct();
+		if( constructed != 0 )
+			std::printf( "\n%d check(s) FAILED\n", failures );
+		return constructed;
+	}
 
 	CGLContextObj context = createContext();
 	if( context == nullptr )
@@ -1684,7 +2203,11 @@ int main( int argc, char** argv )
 	}
 
 	int result = 0;
-	if( check == "--mixer" )
+	if( check == "--glstate" )
+		result = runGLState();
+	else if( check == "--governor" )
+		result = runGovernor();
+	else if( check == "--mixer" )
 		result = runMixer();
 	else if( check == "--unchanged" )
 		result = runUnchanged();

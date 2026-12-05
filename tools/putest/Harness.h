@@ -37,7 +37,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -612,12 +614,16 @@ struct MixRig
 	FFGLTextureStruct* inputs[ 2 ] = { nullptr, nullptr };
 	ProcessOpenGLStruct process    = {};
 	bool ready                     = false;
+	double governorBudgetMs        = 0.0;///< 0: the governor off; set before Init
 
 	bool Init( int outW, int outH, InputSpec dest, InputSpec src, bool floatOutput = false, int fault = 0, const char* fragment = nullptr,
 	           bool floatDest = false )
 	{
 		plugin.SetFaultForTest( fault );
 		plugin.SetFragmentShaderForTest( fragment );
+		//Off unless a check asks for it (--governor): every other check
+		//measures the shipped arithmetic, on the software renderer too.
+		plugin.SetGovernorBudgetForTest( governorBudgetMs );
 		FFGLViewportStruct viewport = {};
 		viewport.width              = static_cast< FFUInt32 >( outW );
 		viewport.height             = static_cast< FFUInt32 >( outH );

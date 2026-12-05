@@ -113,8 +113,12 @@ ASSEMBLY = [
 # from, line by line. Not a proof of the port: a tripwire for its source.
 ORCHESTRATION = [
     ("source/Shaders.h", "inline constexpr int kRadix = 16;"),
-    ("source/Penumbra.cpp", "const int tableW  = static_cast< int >( padded ? src.HardwareWidth : src.Width );"),
-    ("source/Penumbra.cpp", "const int tableH  = static_cast< int >( padded ? src.HardwareHeight : src.Height );"),
+    # The page is always Coarse 1 (the governor is not ported), where these
+    # are the used size itself.
+    ("source/Penumbra.cpp", "const int usedW   = static_cast< int >( padded ? src.HardwareWidth : src.Width );"),
+    ("source/Penumbra.cpp", "const int usedH   = static_cast< int >( padded ? src.HardwareHeight : src.Height );"),
+    ("source/Penumbra.cpp", "const int tableW  = ( usedW + coarse - 1 ) / coarse;"),
+    ("source/Penumbra.cpp", "const int tableH  = ( usedH + coarse - 1 ) / coarse;"),
     ("source/Penumbra.cpp", "!table[ 0 ].Ensure( tableW + 1, tableH + 1 ) || !table[ 1 ].Ensure( tableW + 1, tableH + 1 )"),
     ("source/Penumbra.cpp", "drawInto( table[ 0 ], quad );"),
     ("source/Penumbra.cpp", "for( int axis = 0; axis < 2; ++axis )"),

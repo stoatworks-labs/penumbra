@@ -69,4 +69,49 @@ private:
 	int height     = 0;
 };
 
+/**
+    The governor's light buffer: RGBA16F, LINEAR, so the composite can stretch
+    a coarse light over the frame with the texture unit's own bilinear filter.
+    Allocated only while the governor is coarser than 1, and freed when it
+    comes back. Same contract as TableBuffer's Ensure.
+*/
+class LightBuffer
+{
+public:
+	LightBuffer() = default;
+	~LightBuffer() = default;
+	LightBuffer( const LightBuffer& ) = delete;
+	LightBuffer& operator=( const LightBuffer& ) = delete;
+
+	bool Ensure( int width, int height );
+	void Destroy();
+
+	GLuint Texture() const
+	{
+		return texture;
+	}
+	GLuint Framebuffer() const
+	{
+		return fbo;
+	}
+	int Width() const
+	{
+		return width;
+	}
+	int Height() const
+	{
+		return height;
+	}
+	bool Ready() const
+	{
+		return texture != 0 && fbo != 0;
+	}
+
+private:
+	GLuint texture = 0;
+	GLuint fbo     = 0;
+	int width      = 0;
+	int height     = 0;
+};
+
 } // namespace penumbra

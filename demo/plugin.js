@@ -346,6 +346,11 @@ class PenumbraInstance {
     convert.setSampler('Occluder', 0);
     convert.setInt('Luma', s.asked.occluder === OccluderKind.Luma ? 1 : 0);
     convert.setInt('Levels', s.levels);
+    // The plugin's governor (Coarse 2..8 when the GPU timer says a frame is
+    // over budget) is not ported: a page runs on a GPU, where it never
+    // engages, so the page is always Coarse 1 -- the shipped picture.
+    convert.setInt('Coarse', 1);
+    setIvec2(convert, 'SrcSize', tableW, tableH);
     drawInto(gl, this.table[0], this.quad);
 
     // 2. Prefix sums, along x then along y, ping-ponging the two tables.
@@ -376,6 +381,8 @@ class PenumbraInstance {
     bindTexture(gl, 1, this.table[from].texture);
     screen.setSampler('Screen', 0);
     screen.setSampler('Table', 1);
+    screen.setSampler('Light', 0); // Coarse 1: never read, on Screen's unit as the plugin points it
+    screen.setInt('UseLight', 0);
 
     // GetMaxGLTexCoords: the used size over the hardware size. The page's
     // textures are unpadded, so their hardware size is their used size.

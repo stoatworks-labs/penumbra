@@ -37,6 +37,27 @@ struct SavedGLState
 	GLint arrayBuffer;
 	GLint activeTexture;
 	GLboolean colourMask[ 4 ];
+	//What the first sweep's guard left out (fleet fact 4), each of which a
+	//pass here changes or depends on: the program, the 2D textures on the
+	//units the passes bind, both framebuffer targets, the renderbuffer, the
+	//pixel pack/unpack alignment and buffers (an unpack buffer a host left
+	//bound turns TableBuffer's glTexImage2D( ..., nullptr ) into a read from
+	//it), and the blend equation.
+	static constexpr int kUnits = 3;
+	GLint program;
+	GLint texture[ kUnits ];
+	GLint drawFramebuffer;
+	GLint readFramebuffer;
+	GLint renderbuffer;
+	GLint packAlignment;
+	GLint unpackAlignment;
+	GLint packBuffer;
+	GLint unpackBuffer;
+	GLint blendEquationRGB;
+	GLint blendEquationAlpha;
+	/// False only under the harness's kFaultLeaveBound: the textures stay as
+	/// the passes left them, so the check can see a leak.
+	bool restoreTextures = true;
 
 	void Capture()
 	{
@@ -66,6 +87,22 @@ struct SavedGLState
 		//Kept from haze, whose count pass turns colour writes off. Penumbra's
 		//passes never touch the mask; restoring it costs nothing.
 		glGetBooleanv( GL_COLOR_WRITEMASK, colourMask );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
+		for( int unit = 0; unit < kUnits; ++unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &texture[ unit ] );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+		glGetIntegerv( GL_RENDERBUFFER_BINDING, &renderbuffer );
+		glGetIntegerv( GL_PACK_ALIGNMENT, &packAlignment );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &unpackAlignment );
+		glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &packBuffer );
+		glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &blendEquationRGB );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &blendEquationAlpha );
 	}
 
 	void Restore() const
@@ -91,12 +128,30 @@ struct SavedGLState
 		//across plugin calls would otherwise find it gone.
 		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
 		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
-		glActiveTexture( static_cast< GLenum >( activeTexture ) );
 		glColorMask( colourMask[ 0 ], colourMask[ 1 ], colourMask[ 2 ], colourMask[ 3 ] );
+		glUseProgram( static_cast< GLuint >( program ) );
+		if( restoreTextures )
+			for( int unit = kUnits - 1; unit >= 0; --unit )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+				glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( texture[ unit ] ) );
+			}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFramebuffer ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFramebuffer ) );
+		glBindRenderbuffer( GL_RENDERBUFFER, static_cast< GLuint >( renderbuffer ) );
+		glPixelStorei( GL_PACK_ALIGNMENT, packAlignment );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, unpackAlignment );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, static_cast< GLuint >( packBuffer ) );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, static_cast< GLuint >( unpackBuffer ) );
+		glBlendEquationSeparate( static_cast< GLenum >( blendEquationRGB ), static_cast< GLenum >( blendEquationAlpha ) );
 	}
 };
 
 /// Capture on the way in, restore on the way out, whichever way out it is.
+/// ProcessOpenGL holds one, and so do InitGL and DeInitGL: compiling the
+/// shaders and building or releasing the quad through ffglex leaves the
+/// vertex array and the array buffer at 0 (`putest --glstate`).
 struct ScopedGLState
 {
 	SavedGLState saved;
@@ -107,6 +162,11 @@ struct ScopedGLState
 		glDisable( GL_DEPTH_TEST );
 		glDisable( GL_CULL_FACE );
 		glDisable( GL_SCISSOR_TEST );
+		//No pixel buffer under TableBuffer's allocation: with one bound, its
+		//glTexImage2D( ..., nullptr ) reads the host's buffer from offset 0,
+		//or fails outright when the buffer is smaller than the table.
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
 	}
 	~ScopedGLState()
 	{

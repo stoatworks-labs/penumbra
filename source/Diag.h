@@ -26,7 +26,9 @@
 namespace penumbra::diag
 {
 
-/// Open the log file and record the plugin build, once per process.
+/// Make the log folder, open the log file and record the plugin build, once
+/// per process. Call it from InitGL, NEVER from the constructor (it touches
+/// the disk). Lines logged before it are held in memory and written then.
 void init();
 
 void info( const std::string& message );

@@ -35,8 +35,16 @@ export const CONVERT_FRAGMENT = `
 uniform sampler2D Occluder;
 uniform int Luma;   //1: BT.709 luma of the (premultiplied) rgb; 0: alpha
 uniform int Levels; //Q: the occluder's full value
+uniform int Coarse; //1, as shipped; 2, 4 or 8: the governor's coarse table, Coarse x Coarse texels a level
+uniform ivec2 SrcSize;//Src's used size, for a coarse block that hangs off it
 
 out uint Level;
+
+//ITU-R BT.709-6 item 3.2, on the gamma-encoded values as received.
+float occluderOf( vec4 t )
+{
+	return Luma != 0 ? dot( t.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) : t.a;
+}
 
 void main()
 {
@@ -46,9 +54,31 @@ void main()
 		Level = 0u;
 		return;
 	}
-	vec4 t  = texelFetch( Occluder, p - ivec2( 1 ), 0 );
-	//ITU-R BT.709-6 item 3.2, on the gamma-encoded values as received.
-	float o = Luma != 0 ? dot( t.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) : t.a;
+	float o;
+	if( Coarse > 1 )
+	{
+		//The mean of the block's texels that lie on Src: its padding is never
+		//read, here either.
+		ivec2 first = ( p - ivec2( 1 ) ) * Coarse;
+		float sum   = 0.0;
+		int count   = 0;
+		for( int j = 0; j < Coarse; ++j )
+			for( int i = 0; i < Coarse; ++i )
+			{
+				ivec2 q = first + ivec2( i, j );
+				if( q.x < SrcSize.x && q.y < SrcSize.y )
+				{
+					sum += occluderOf( texelFetch( Occluder, q, 0 ) );
+					++count;
+				}
+			}
+		o = count > 0 ? sum / float( count ) : 0.0;
+	}
+	else
+	{
+		vec4 t  = texelFetch( Occluder, p - ivec2( 1 ), 0 );
+		o       = occluderOf( t );
+	}
 	Level   = uint( floor( clamp( o, 0.0, 1.0 ) * float( Levels ) + 0.5 ) );
 }
 `;
@@ -98,6 +128,11 @@ uniform int Levels;        //Q: the occluder's full value in the table
 uniform int Linear;
 uniform int OnWhite;
 uniform int ShowLight;
+//The governor's composite (Penumbra.cpp): 0, as shipped, works the light out
+//here; 1 reads it from Light instead -- this same shader's ShowLight output,
+//drawn at a coarser raster -- and only lights the clip with it.
+uniform int UseLight;
+uniform sampler2D Light;
 
 //The harness's negative controls. 0 in the shipped plugin.
 uniform int Fault;
@@ -172,18 +207,22 @@ float occluded( vec2 c, vec2 h )
 	bool inX, inY;
 	if( !axisOf( c.x, h.x, TableSize.x, ax, wx, lx, inX ) || !axisOf( c.y, h.y, TableSize.y, ay, wy, ly, inY ) )
 		return 0.0;
-	uint t[ 16 ];
-	for( int j = 0; j < 4; ++j )
-		for( int i = 0; i < 4; ++i )
-			t[ j * 4 + i ] = texelFetch( Table, ivec2( ax[ i ], ay[ j ] ), 0 ).r;
-	//Every texel the box touches, as one integer: nothing there, or the box
-	//wholly on the frame and every texel under it fully opaque. Both exact.
-	uint whole = t[ 15 ] - t[ 12 ] - t[ 3 ] + t[ 0 ];
+	//Every texel the box touches, as one integer, from the table's four
+	//outer corners alone: nothing there, or the box wholly on the frame and
+	//every texel under it fully opaque. Both exact -- and most of a frame is
+	//one or the other, so most pixels stop at four fetches, not sixteen.
+	uint whole = texelFetch( Table, ivec2( ax.w, ay.w ), 0 ).r - texelFetch( Table, ivec2( ax.x, ay.w ), 0 ).r
+	             - texelFetch( Table, ivec2( ax.w, ay.x ), 0 ).r + texelFetch( Table, ivec2( ax.x, ay.x ), 0 ).r;
 	if( whole == 0u )
 		return 0.0;
 	uint count = uint( ( ax.w - ax.x ) * ( ay.w - ay.x ) );
 	if( inX && inY && whole == uint( Levels ) * count )
 		return 1.0;
+	//A box over an edge of the occluder: all sixteen.
+	uint t[ 16 ];
+	for( int j = 0; j < 4; ++j )
+		for( int i = 0; i < 4; ++i )
+			t[ j * 4 + i ] = texelFetch( Table, ivec2( ax[ i ], ay[ j ] ), 0 ).r;
 	//The nine runs: each an exact integer box sum (unsigned arithmetic wraps,
 	//GLSL 4.10 4.1.3), weighted by the box's length over its texels.
 	float sum = 0.0;
@@ -196,6 +235,16 @@ float occluded( vec2 c, vec2 h )
 	return sum / ( lx * ly * float( Levels ) );
 }
 
+//The governor's light, stretched back over the frame. Stored as ShowLight
+//writes it (encoded, Linear Light on) in half floats: a value within a
+//half-float step of 1 is 1, so an unshadowed channel stays the input's own.
+vec3 lightAt( ivec2 px )
+{
+	vec3 e = texture( Light, ( vec2( px ) + 0.5 ) / vec2( OutSize ) ).rgb;
+	vec3 l = Linear != 0 ? decode( e ) : e;
+	return mix( l, vec3( 1.0 ), greaterThan( l, vec3( 1.0 - 1.0 / 1024.0 ) ) );
+}
+
 void main()
 {
 	ivec2 px = ivec2( floor( gl_FragCoord.xy ) );
@@ -206,7 +255,7 @@ void main()
 	vec3 shade    = vec3( 0.0 );
 	vec3 kept     = vec3( 1.0 );
 	float opacity = faulty( kFaultCrossfade ) ? 1.0 : Opacity;
-	if( Opacity > 0.0 )
+	if( Opacity > 0.0 && UseLight == 0 )
 	{
 		vec2 base = ( vec2( px ) + ( faulty( kFaultHalfTexel ) ? 0.0 : 0.5 ) ) * Scale;
 		for( int i = 0; i < 3; ++i )
@@ -220,6 +269,8 @@ void main()
 		}
 	}
 	vec3 L = faulty( kFaultProduct ) ? kept : max( Unblocked - shade, vec3( 0.0 ) );
+	if( UseLight != 0 )
+		L = lightAt( px );
 
 	if( ShowLight != 0 )
 	{

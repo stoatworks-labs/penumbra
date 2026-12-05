@@ -26,7 +26,7 @@ trap 'rm -rf "$WORK"' EXIT
 # (conway's trap) -- which is why no mutant here touches a GLSL '||'.
 MUTANTS=(
 	"source/Shaders.cpp|vec4 t  = texelFetch( Occluder, p - ivec2( 1 ), 0 );|vec4 t  = texelFetch( Occluder, p - ivec2( 0 ), 0 );|--mixer|GLSL convert: the occluder read one texel late, against the table's leading zeros, 1 -> 0"
-	"source/Shaders.cpp|float o = Luma != 0 ? dot( t.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) : t.a;|float o = Luma == 0 ? dot( t.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) : t.a;|--alpha|GLSL convert: Luma and Alpha swapped, ! -> ="
+	"source/Shaders.cpp|return Luma != 0 ? dot( t.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) : t.a;|return Luma == 0 ? dot( t.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) : t.a;|--alpha|GLSL convert: Luma and Alpha swapped, ! -> ="
 	"source/Shaders.cpp|ivec2 q = p - Step * t;|ivec2 q = p + Step * t;|--penumbra|GLSL prefix: the sum taken forwards, - -> +"
 	"source/Shaders.cpp|w       = i0 == i1 ? vec3( b - a, 0.0, 0.0 ) : vec3( float( i0 + 1 ) - a, 1.0, b - float( i1 ) );|w       = i0 == i1 ? vec3( b - a, 0.0, 0.0 ) : vec3( float( i0 + 1 ) - a, 1.0, b + float( i1 ) );|--penumbra|GLSL axisOf: the last part-texel's weight b + i1, - -> +"
 	"source/Shaders.cpp|len     = hi - lo;|len     = hi + lo;|--penumbra|GLSL axisOf: the box's length hi + lo, - -> +"
@@ -45,7 +45,7 @@ MUTANTS=(
 	"source/Shaders.cpp|return mix( c / 12.92, pow( ( c + 0.055 ) / 1.055, vec3( 2.4 ) ), greaterThan( c, vec3( 0.04045 ) ) );|return mix( c / 12.92, pow( ( c + 0.055 ) / 1.055, vec3( 2.4 ) ), greaterThan( c, vec3( 0.14045 ) ) );|--linear|GLSL decode: the knee at 0.14, 0 -> 1"
 	"source/Shaders.cpp|return mix( x * 12.92, 1.055 * pow( x, vec3( 1.0 / 2.4 ) ) - 0.055, greaterThan( x, vec3( 0.0031308 ) ) );|return mix( x * 12.92, 1.055 * pow( x, vec3( 1.0 / 2.2 ) ) - 0.055, greaterThan( x, vec3( 0.0031308 ) ) );|--linear|GLSL encode: gamma 1 / 2.2, 4 -> 2"
 	"source/Shaders.cpp|p      = clamp( p, HalfTexelScreen, vec2( 1.0 ) - HalfTexelScreen ) * MaxUVScreen;|p      = clamp( p, HalfTexelScreen, vec2( 1.0 ) - HalfTexelScreen ) / MaxUVScreen;|--mixer|GLSL screenAt: Dest's MaxUV divided, not multiplied, * -> /"
-	"source/Shaders.cpp|	if( Opacity > 0.0 )|	if( Opacity > 1.0 )|--colour|GLSL screen: no shadow at all unless Opacity exceeds 1, 0 -> 1"
+	"source/Shaders.cpp|	if( Opacity > 0.0 && UseLight == 0 )|	if( Opacity > 1.0 && UseLight == 0 )|--colour|GLSL screen: no shadow at all unless Opacity exceeds 1, 0 -> 1"
 	"source/Model.cpp|s.g            = k / ( 1.0 - k );|s.g            = k / ( 1.0 + k );|--penumbra|C++: g = k / (1 + k), - -> +"
 	"source/Model.cpp|l.offset[ 1 ]     = sign * asked.lamp[ i ].y * s.g * perHeight[ 1 ];|l.offset[ 1 ]     = sign * asked.lamp[ i ].y * s.g * perHeight[ 0 ];|--penumbra|C++: a lamp's vertical offset at the occluder's horizontal scale, 1 -> 0"
 	"source/Model.cpp|l.half[ 1 ] = 0.5 * side * perHeight[ 1 ];|l.half[ 1 ] = 0.5 * side * perHeight[ 0 ];|--penumbra|C++: a box's height at the occluder's horizontal scale, 1 -> 0"
