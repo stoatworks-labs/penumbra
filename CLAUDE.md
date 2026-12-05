@@ -158,7 +158,7 @@ departs from it.
   preset kit mounts effects and sources only.
 - v0.1.1 has loaded in Arena 7.29 on macOS (2026-12-05: registered, offered as a Blend
   Mode, 29 of 30 shown, Occluder and Screen writes taken over REST). v0.1.1 on Windows:
-  WINDOWS_PENDING.
+  loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05), registered and offered as a Blend Mode, 29 controls listed with Opacity hidden, Occluder and Screen writes taken over REST.
 
 ## Diagnostics
 
