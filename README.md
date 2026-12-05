@@ -233,7 +233,7 @@ colour is never drawn.</sub>
   registered `'SW Penumbra' uid: PU01 category: 2`, offered it as a Blend Mode, and showed
   29 of its 30 parameters, Linear Light (index 0) the hidden one and Opacity listed as the
   layer's fader; REST writes to Occluder and Screen were taken.
-- **v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05), registered and offered as a Blend Mode, 29 controls listed with Opacity hidden, Occluder and Screen writes taken over REST.**
+- **v0.1.1 on Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05), registered and offered as a Blend Mode, 29 controls listed with Linear Light hidden at parameter 0 and Opacity listed, Occluder and Screen writes taken over REST.**
 
 Not measured in Resolume: its cost (on llvmpipe Arena ran at about 5 fps, which says
 nothing about the plugin), a real performer, and any GPU but the M4 Max.

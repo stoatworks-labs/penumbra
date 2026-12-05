@@ -32,7 +32,7 @@ cross only the third lamp's light is left.*
 > twenty-nine one-character sabotages of its code are all caught, and all 25 controls change
 > the picture. In Resolume Arena v0.1.0 loaded on Windows (7.27.1, software rendering) and
 > on a Mac (7.29.0), and v0.1.1 has loaded on the Mac (7.29.0); v0.1.1 on Windows:
-> loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05), registered and offered as a Blend Mode, 29 controls listed with Opacity hidden, Occluder and Screen writes taken over REST. It hides only the parameter Arena always hides on a mixer, takes its
+> loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05), registered and offered as a Blend Mode, 29 controls listed with Linear Light hidden at parameter 0 and Opacity listed, Occluder and Screen writes taken over REST. It hides only the parameter Arena always hides on a mixer, takes its
 > Opacity from the layer's fader, and draws its shadows. But that was over a white still
 > with a stick figure in front: it hasn't met a real performer or a show yet. **Try it on a
 > spare layer first**, and shout if anything misbehaves.

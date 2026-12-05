@@ -460,7 +460,7 @@ quit with Quit, not Save & Quit; the .avc's mtime was unchanged. Registered `PU0
 registers `'SW Penumbra' uid: PU01 category: 2`; it is offered as a Blend Mode; the mixer
 lists 29 of 30 parameters, Linear Light (index 0) hidden and Opacity listed as the layer's
 fader; REST writes to Occluder and Screen were taken. The check script's one FAIL line
-assumes Opacity sits at index 0; it does not, by design. **Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05), registered and offered as a Blend Mode, 29 controls listed with Opacity hidden, Occluder and Screen writes taken over REST.**
+assumes Opacity sits at index 0; it does not, by design. **Windows: loaded in Arena 7.27.1 on win-lab (software rendering, 2026-12-05), registered and offered as a Blend Mode, 29 controls listed with Linear Light hidden at parameter 0 and Opacity listed, Occluder and Screen writes taken over REST.**
 
 ## Open questions
 
