@@ -47,15 +47,15 @@ occluder, each at 2 s.</sub>
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/penumbra/releases/tag/v0.1.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/penumbra/releases/tag/v0.1.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`penumbra-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/penumbra/releases/download/v0.1.0/penumbra-0.1.0-macos-universal.dmg) | 221 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`penumbra-macos-universal.zip`](https://github.com/stoatworks-labs/penumbra/releases/latest/download/penumbra-macos-universal.zip) | 179 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`penumbra-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/penumbra/releases/download/v0.1.1/penumbra-0.1.1-macos-universal.dmg) | 234 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`penumbra-macos-universal.zip`](https://github.com/stoatworks-labs/penumbra/releases/latest/download/penumbra-macos-universal.zip) | 189 KB |
 
 </details>
 
@@ -64,8 +64,8 @@ occluder, each at 2 s.</sub>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`penumbra-0.1.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/penumbra/releases/download/v0.1.0/penumbra-0.1.0-windows-x86_64-setup.exe) | 248 KB |
-| x64 · .zip archive | [`penumbra-windows-x86_64.zip`](https://github.com/stoatworks-labs/penumbra/releases/latest/download/penumbra-windows-x86_64.zip) | 117 KB |
+| x64 · .exe installer | [`penumbra-0.1.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/penumbra/releases/download/v0.1.1/penumbra-0.1.1-windows-x86_64-setup.exe) | 254 KB |
+| x64 · .zip archive | [`penumbra-windows-x86_64.zip`](https://github.com/stoatworks-labs/penumbra/releases/latest/download/penumbra-windows-x86_64.zip) | 122 KB |
 
 </details>
 
